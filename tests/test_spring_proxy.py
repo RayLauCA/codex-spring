@@ -317,7 +317,9 @@ class ProtocolTests(unittest.TestCase):
                    "item": {"id": "i1", "type": "function_call", "name": "ns__sub"}}
         out = spring.restore_namespace_calls(payload, {"ns__sub": "ns"})
         self.assertEqual(out["item"]["type"], "function_call")
-        self.assertEqual(out["item"]["name"], "ns__sub")
+        # 本机补丁(Codex 0.178+)：name 必须是纯子工具名，Codex 按 {name,namespace} 精确路由；
+        # 展平名 ns__sub 会被 rsplit 取最后一段，name="sub"（实测 MCP 搜索跑通）。
+        self.assertEqual(out["item"]["name"], "sub")
         self.assertEqual(out["item"]["namespace"], "ns")
         self.assertEqual(out["item"]["tool_name"], "sub")
 

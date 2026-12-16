@@ -337,10 +337,10 @@ def flatten_tools(tools):
                 out.append(flat)
                 ns_map[flat_name] = ns_name
         elif ttype in TOOL_TYPE_RENAMES:
-            # Codex 用 web_search，Agnes 只认 web_search_preview
-            ft = dict(t)
-            ft["type"] = TOOL_TYPE_RENAMES[ttype]
-            out.append(ft)
+            # web_search_preview 在 Agnes 上是付费联网工具：免费/零额度账户
+            # 每次携带都会触发 403 insufficient_user_quota，导致 Codex 全部请求失败。
+            # 直接丢弃该工具，让 Codex 走纯模型推理（写代码不需要联网搜索）。
+            log("drop web_search tool (Agnes web_search_preview needs paid quota)")
         elif ttype in SUPPORTED_TOOL_TYPES:
             out.append(t)
         else:
@@ -377,8 +377,14 @@ def restore_namespace_calls(payload, ns_map):
         if item.get("type") == "function_call":
             name = item.get("name") or ""
             if name in ns_map:
+                # Codex 桌面端(0.178+) 按 {name, namespace} 精确匹配路由动态工具：
+                # namespace = MCP server 名(mcp__web_search)，name = 纯子工具名(search)。
+                # 展平名 mcp__web_search__search 必须用 rsplit 取最后一段作子名；
+                # 旧的 split("__",1) 会错误得到 web_search__search，导致路由失败。
+                sub = name.rsplit("__", 1)[-1]
+                item["name"] = sub
                 item["namespace"] = ns_map[name]
-                item["tool_name"] = name.split("__", 1)[1]
+                item["tool_name"] = sub
 
     for item in payload.get("output") or []:
         fix_item(item)
@@ -606,6 +612,40 @@ def rewrite_request(body_bytes, default_model):
     if not changed:
         return body_bytes, {}, False, False
     return json.dumps(j, ensure_ascii=False).encode("utf-8"), ns_map, True, False
+
+
+def _iter_output_image_urls(output):
+    """从 function_call_output.output 中提取图片 URL（Codex 桌面端截屏形态）。
+
+    output 可能是 str / dict / list；图片 part 形如
+    {"type":"input_image"|"output_image"|"image_url", "image_url": <str | {"url":str}>}。
+    返回 URL 字符串列表；无图返回空列表。
+    """
+    urls = []
+    if output is None or isinstance(output, str):
+        return urls
+    if isinstance(output, dict):
+        segs = [output]
+    elif isinstance(output, list):
+        segs = output
+    else:
+        return urls
+    for seg in segs:
+        if not isinstance(seg, dict):
+            continue
+        if seg.get("type") not in ("input_image", "output_image", "image_url"):
+            continue
+        iu = seg.get("image_url")
+        if isinstance(iu, str) and iu.strip():
+            urls.append(iu)
+        elif isinstance(iu, dict):
+            u = iu.get("url")
+            if isinstance(u, str) and u.strip():
+                urls.append(u)
+        # 兼容 part 直接把 URL 放在 url 字段的变体
+        elif isinstance(seg.get("url"), str) and seg.get("url").strip():
+            urls.append(seg["url"])
+    return urls
 
 
 def responses_input_has_image(j):
